@@ -1,0 +1,171 @@
+# Development — full stack in Docker with hot reload.
+# Source code is volume-mounted; file changes are reflected without rebuilding.
+# Named volumes preserve node_modules / .venv across restarts.
+# Usage: docker compose -f docker-compose.dev.yml up --build
+
+services:
+  # ── Infrastructure ──────────────────────────────────────────────────────
+
+  db:
+    build: ./chinook_db
+    volumes:
+      - chinook_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d chinook"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  adminer:
+    image: adminer:latest
+    ports:
+      - "8080:8080"
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    depends_on:
+      db:
+        condition: service_healthy
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    ports:
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  tempo:
+    image: grafana/tempo:2.7.1
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml
+      - tempo_data:/var/tempo
+
+  loki:
+    image: grafana/loki:latest
+    command: ["-config.file=/etc/loki/loki-config.yaml"]
+    volumes:
+      - ./observability/loki-config.yaml:/etc/loki/loki-config.yaml
+      - loki_data:/loki
+
+  promtail:
+    image: grafana/promtail:latest
+    command: ["-config.file=/etc/promtail/config.yaml"]
+    volumes:
+      - ./observability/promtail-config.yaml:/etc/promtail/config.yaml
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - loki
+
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./observability/prometheus.prod.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - tempo
+      - loki
+      - prometheus
+
+  # ── Application services (hot reload) ───────────────────────────────────
+
+  web-api:
+    build:
+      context: ./web-api
+      target: deps
+    working_dir: /app
+    volumes:
+      - ./web-api:/app
+      - web_api_node_modules:/app/node_modules
+    command: ["pnpm", "start:dev"]
+    environment:
+      NODE_ENV: development
+      NODE_OPTIONS: --experimental-require-module
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/chinook?options=-c%20search_path%3Dauth
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318/v1/traces
+      LOKI_URL: http://loki:3100
+    ports:
+      - "3000:3000"
+      - "9464:9464"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+
+  workers:
+    build:
+      context: ./workers
+      target: dev
+    working_dir: /app
+    volumes:
+      - ./workers:/app
+      - workers_venv:/app/.venv
+    command: ["uv", "run", "watchfiles", "python main.py", "."]
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: chinook
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318/v1/traces
+      LOKI_URL: http://loki:3100
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      tempo:
+        condition: service_started
+      loki:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+      target: deps
+    working_dir: /app/refine
+    volumes:
+      - ./frontend:/app/refine
+      - frontend_node_modules:/app/refine/node_modules
+    command: ["pnpm", "dev", "--host"]
+    ports:
+      - "5173:5173"
+    depends_on:
+      - web-api
+
+volumes:
+  chinook_data:
+  tempo_data:
+  loki_data:
+  prometheus_data:
+  grafana_data:
+  web_api_node_modules:
+  workers_venv:
+  frontend_node_modules:

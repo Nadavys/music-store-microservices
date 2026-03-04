@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workers"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "opentelemetry-sdk",
+    "opentelemetry-exporter-otlp-proto-http",
+    "opentelemetry-exporter-prometheus",
+    "opentelemetry-instrumentation-sqlalchemy",
+    "opentelemetry-instrumentation-pika",
+    "prometheus-client",
+    "python-logging-loki",
+    "pika",
+    "psycopg[binary]",
+    "python-dotenv",
+    "sqlalchemy",
+    "structlog",
+]
+
+[dependency-groups]
+dev = ["watchfiles>=1.0"]
+
+[tool.setuptools]
+py-modules = ["db", "main", "models"]
